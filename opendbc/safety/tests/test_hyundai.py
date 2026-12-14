@@ -65,6 +65,113 @@ class TestHyundaiSafety(hyundai_common.HyundaiButtonBase, common.CarSafetyTest, 
     self.assertFalse(self.safety.get_gas_pressed_prev())
 
 
+class TestHyundaiCommunity(TestHyundaiSafety):
+  SAFETY_MODEL = CarParams.SafetyModel.hyundaiCommunity
+  SAFETY_PARAM = 4 << 11
+  scc_counter = 0
+
+  def _rx_check_msg(self, addr, bus, values=None):
+    if addr == 0x420:
+      self.scc_counter = (self.scc_counter + 1) % 16
+      values = {"AliveCounterACC": self.scc_counter, **(values or {})}
+    return super()._rx_check_msg(addr, bus, values)
+
+  def _feed(self, start, end, speed=80, gap=4, standstill=False):
+    for i in range(start, end):
+      self.safety.set_timer(i * 20000)
+      values = {"MainMode_ACC": 1, "VSetDis": speed, "TauGapSet": gap, "AliveCounterACC": i % 16, "SCCInfoDisplay": 4 if standstill else 0}
+      for msg in (self._user_gas_msg(0), self._torque_driver_msg(0), self._button_msg(int(i == 1)), self._speed_msg(0 if standstill else 2560),
+                  self._user_brake_msg(False), self._pcm_status_msg(1), self.packer.make_can_msg_safety("SCC11", self.SCC_BUS, values)):
+        self.assertTrue(self._rx(msg))
+
+  def _send(self, button):
+    # Do not advance the physical switch's receive counter when an outgoing command is tested.
+    packer = common.CANPackerSafety(self.DBC)
+    return self._tx(packer.make_can_msg_safety("CLU11", self.BUTTONS_TX_BUS, {"CF_Clu_CruiseSwState": button}))
+
+  def test_button_sends(self):
+    buttons = hyundai_common.Buttons
+    self.assertFalse(self._send(buttons.SET))
+    self.assertFalse(self._send(buttons.RESUME))
+    self._feed(1, 70)
+    self.assertTrue(self.safety.get_controls_allowed())
+    self.assertFalse(self._send(buttons.RESUME))
+    self.assertFalse(self._send(3))
+    self.assertTrue(self._send(buttons.SET))
+    self._feed(70, 105)
+    self.assertFalse(self._send(buttons.SET))  # no acknowledgement
+    self._feed(105, 106, 79)
+    self.assertTrue(self._send(buttons.RESUME))
+    self._feed(106, 108, 80)
+    self.assertFalse(self._send(buttons.SET))  # rate limit
+    self._feed(108, 140)
+    self.assertFalse(self._send(buttons.RESUME))  # driver's original limit
+    self.assertTrue(self._send(buttons.SET))
+
+  def test_community_interventions(self):
+    for event in ("gas", "brake", "manual", "disengage", "gap", "stale", "speed", "imperial", "relay", "controls", "cancel"):
+      with self.subTest(event=event):
+        self.setUp()
+        self._feed(1, 70)
+        self.assertTrue(self._send(hyundai_common.Buttons.SET))
+        self._feed(70, 110, 79)
+        if event == "cancel":
+          self.assertTrue(self._send(hyundai_common.Buttons.CANCEL))
+          self._feed(110, 180, 79)
+        elif event == "stale":
+          self.safety.set_timer(3000000)
+        elif event == "gap":
+          self._feed(110, 111, 79, gap=2)
+        elif event == "controls":
+          self.safety.set_controls_allowed(False)
+        elif event == "relay":
+          self.safety.set_relay_malfunction(True)
+        else:
+          msg = {"gas": lambda: self._user_gas_msg(1), "brake": lambda: self._user_brake_msg(True),
+                 "manual": lambda: self._button_msg(2), "disengage": lambda: self._pcm_status_msg(0), "speed": lambda: self._speed_msg(0),
+                 "imperial": lambda: self.packer.make_can_msg_safety("CLU11", 0, {"CF_Clu_SPEED_UNIT": 1})}[event]()
+          self.assertTrue(self._rx(msg))
+        self.assertFalse(self._send(hyundai_common.Buttons.SET))
+        self.assertFalse(self._send(hyundai_common.Buttons.RESUME))
+
+  def test_community_standstill(self):
+    self._feed(1, 70, standstill=True)
+    self.assertFalse(self._send(hyundai_common.Buttons.SET))
+    self.assertTrue(self._send(hyundai_common.Buttons.RESUME))
+    self.assertTrue(self._rx(self._pcm_status_msg(0)))
+    self.assertFalse(self._send(hyundai_common.Buttons.RESUME))
+
+  def test_community_invalid_parameters(self):
+    for param in (0, 5 << 11, self.SAFETY_PARAM | HyundaiSafetyFlags.LONG, self.SAFETY_PARAM | HyundaiSafetyFlags.CANFD_LKA_STEER_MSG):
+      self.safety.set_safety_hooks(self.SAFETY_MODEL, param)
+      self.assertEqual(self.safety.get_rx_checks_len(), 0)
+      self.assertFalse(self._send(hyundai_common.Buttons.SET))
+
+
+class TestHyundaiCommunityCamera(TestHyundaiCommunity):
+  SAFETY_PARAM = (4 << 11) | HyundaiSafetyFlags.CAMERA_SCC
+  BUTTONS_TX_BUS = 2
+  SCC_BUS = 2
+
+
+class TestHyundaiCommunityLegacy(TestHyundaiCommunity):
+  SAFETY_PARAM = (4 << 11) | HyundaiSafetyFlags.COMMUNITY_LEGACY
+
+
+class TestHyundaiCommunityHybrid(TestHyundaiCommunity):
+  SAFETY_PARAM = (4 << 11) | HyundaiSafetyFlags.HYBRID_GAS
+
+  def _user_gas_msg(self, gas):
+    return self.packer.make_can_msg_safety("E_EMS11", 0, {"CR_Vcu_AccPedDep_Pos": gas})
+
+
+class TestHyundaiCommunityEV(TestHyundaiCommunity):
+  SAFETY_PARAM = (4 << 11) | HyundaiSafetyFlags.EV_GAS
+
+  def _user_gas_msg(self, gas):
+    return self.packer.make_can_msg_safety("E_EMS11", 0, {"Accel_Pedal_Pos": gas})
+
+
 class TestHyundaiSafetyAltLimits(TestHyundaiSafety):
   SAFETY_PARAM = HyundaiSafetyFlags.ALT_LIMITS
 

@@ -4,6 +4,7 @@ from opendbc.car import Bus, DT_CTRL, make_tester_present_msg, structs
 from opendbc.car.lateral import apply_driver_steer_torque_limits, common_fault_avoidance
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.hyundai import hyundaicanfd, hyundaican
+from opendbc.car.hyundai.community import CommunityButtons
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.values import HyundaiFlags, Buttons, CarControllerParams, CAR
 from opendbc.car.interfaces import CarControllerBase
@@ -61,6 +62,7 @@ class CarController(CarControllerBase):
     self.car_fingerprint = CP.carFingerprint
     self.last_button_frame = 0
     self.cancel_counter = 0
+    self.community = CommunityButtons()
 
   def update(self, CC, CS, now_nanos):
     actuators = CC.actuators
@@ -116,6 +118,11 @@ class CarController(CarControllerBase):
 
       can_sends.extend(self.create_can_msgs(apply_steer_req, apply_torque, torque_fault, set_speed_in_units, accel,
                                             stopping, hud_control, actuators, CS, CC))
+      if (not self.CP.openpilotLongitudinalControl and self.CP.pcmCruise and len(self.CP.safetyConfigs) == 1 and
+          self.CP.safetyConfigs[0].safetyModel == structs.CarParams.SafetyModel.hyundaiCommunity):
+        button = self.community.update(CC, CS, now_nanos)
+        if button is not None:
+          can_sends.append(hyundaican.create_clu11(self.packer, self.frame, CS.clu11, button, self.CP))
 
     new_actuators = actuators.as_builder()
     new_actuators.torque = apply_torque / self.params.STEER_MAX

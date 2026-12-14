@@ -390,6 +390,8 @@ struct CarControl {
     cancel @0: Bool;
     resume @1: Bool;
     override @4: Bool;
+    communityTargetKph @5 :UInt16;  # zero inhibits moving stock SCC button requests
+    communityPlanMonoTime @6 :UInt64;
 
     deprecated :group {
       speedOverride @2: Float32;

@@ -26,7 +26,7 @@
 #define SAFETY_NOOUTPUT 19U
 #define SAFETY_HONDA_BOSCH 20U
 #define SAFETY_HYUNDAI_LEGACY 23U
-//#define SAFETY_HYUNDAI_COMMUNITY 24U  // deprecated
+#define SAFETY_HYUNDAI_COMMUNITY 24U
 //#define SAFETY_FAW 26U  // deprecated
 #define SAFETY_BODY 27U
 #define SAFETY_HYUNDAI_CANFD 28U
@@ -327,6 +327,16 @@ typedef struct {
   bool honda_fwd_brake;
 
   uint8_t hyundai_last_button_interaction;  // button messages since the user pressed an enable button
+  uint32_t community_last_tx;
+  uint8_t community_set_speed;
+  uint8_t community_ceiling;
+  uint8_t community_expected;
+  uint8_t community_stable;
+  bool community_metric_idle;
+  bool community_cruising;
+  bool community_cancelled;
+  bool community_stopped;
+  bool community_moving;
 
   bool tesla_stock_aeb;
   // Only rising edges while controls are not allowed are considered for these systems:
