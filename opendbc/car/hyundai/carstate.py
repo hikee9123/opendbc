@@ -53,6 +53,9 @@ class CarState(CarStateBase):
     self.cruise_btns_msg_canfd = "CRUISE_BUTTONS_ALT" if CP.flags & HyundaiFlags.CANFD_ALT_BUTTONS else \
                                  "CRUISE_BUTTONS"
     self.is_metric = False
+    self.community_rx_time = 0
+    self.community_display = -1
+    self.community_moving = False
     self.buttons_counter = 0
 
     self.cruise_info = {}
@@ -128,6 +131,8 @@ class CarState(CarStateBase):
       ret.cruiseState.enabled = cp_cruise.vl["SCC12"]["ACCMode"] != 0
       self.community_acc_mode = cp_cruise.vl["SCC12"]["ACCMode"]
       self.community_gap = cp_cruise.vl["SCC11"]["TauGapSet"]
+      self.community_display = cp_cruise.vl["SCC11"]["SCCInfoDisplay"]
+      self.community_moving = min(cp.vl["WHL_SPD11"]["WHL_SPD_FL"], cp.vl["WHL_SPD11"]["WHL_SPD_RR"]) >= 30
       ret.cruiseState.standstill = cp_cruise.vl["SCC11"]["SCCInfoDisplay"] == 4.
       ret.cruiseState.nonAdaptive = cp_cruise.vl["SCC11"]["SCCInfoDisplay"] == 2.  # Shows 'Cruise Control' on dash
       ret.cruiseState.speed = cp_cruise.vl["SCC11"]["VSetDis"] * speed_conv
@@ -148,6 +153,14 @@ class CarState(CarStateBase):
         ret.gasPressed = cp.vl["E_EMS11"]["Accel_Pedal_Pos"] > 0
     else:
       ret.gasPressed = bool(cp.vl["EMS16"]["CF_Ems_AclAct"])
+
+    # CANParser subscribes on first read. Collect timestamps only after all inputs were read.
+    if len(self.CP.safetyConfigs) == 1 and self.CP.safetyConfigs[0].safetyModel == structs.CarParams.SafetyModel.hyundaiCommunity:
+      pedal = "E_EMS11" if self.CP.flags & (HyundaiFlags.EV | HyundaiFlags.HYBRID) else "EMS16"
+      self.community_rx_time = min(cp_cruise.ts_nanos["SCC11"]["VSetDis"], cp_cruise.ts_nanos["SCC12"]["ACCMode"],
+                                   cp.ts_nanos["CLU11"]["CF_Clu_CruiseSwState"], cp.ts_nanos["MDPS12"]["CR_Mdps_StrColTq"],
+                                   cp.ts_nanos["TCS13"]["DriverOverride"], cp.ts_nanos["WHL_SPD11"]["WHL_SPD_FL"],
+                                   min(cp.ts_nanos[pedal].values()))
 
     # Gear Selection via Cluster - For those Kia/Hyundai which are not fully discovered, we can use the Cluster Indicator for Gear Selection,
     # as this seems to be standard over all cars, but is not the preferred method.

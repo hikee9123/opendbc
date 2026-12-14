@@ -76,10 +76,10 @@ class TestHyundaiCommunity(TestHyundaiSafety):
       values = {"AliveCounterACC": self.scc_counter, **(values or {})}
     return super()._rx_check_msg(addr, bus, values)
 
-  def _feed(self, start, end, speed=80, gap=4, standstill=False):
+  def _feed(self, start, end, speed=80, gap=4, standstill=False, display=0):
     for i in range(start, end):
       self.safety.set_timer(i * 20000)
-      values = {"MainMode_ACC": 1, "VSetDis": speed, "TauGapSet": gap, "AliveCounterACC": i % 16, "SCCInfoDisplay": 4 if standstill else 0}
+      values = {"MainMode_ACC": 1, "VSetDis": speed, "TauGapSet": gap, "AliveCounterACC": i % 16, "SCCInfoDisplay": 4 if standstill else display}
       for msg in (self._user_gas_msg(0), self._torque_driver_msg(0), self._button_msg(int(i == 1)), self._speed_msg(0 if standstill else 2560),
                   self._user_brake_msg(False), self._pcm_status_msg(1), self.packer.make_can_msg_safety("SCC11", self.SCC_BUS, values)):
         self.assertTrue(self._rx(msg))
@@ -140,6 +140,35 @@ class TestHyundaiCommunity(TestHyundaiSafety):
     self.assertTrue(self._send(hyundai_common.Buttons.RESUME))
     self.assertTrue(self._rx(self._pcm_status_msg(0)))
     self.assertFalse(self._send(hyundai_common.Buttons.RESUME))
+
+  def test_community_unexpected_speed_and_late_ack(self):
+    for late in (False, True):
+      self.setUp()
+      self._feed(1, 70)
+      self.assertTrue(self._send(hyundai_common.Buttons.SET))
+      if late:
+        self._feed(70, 170)
+      self._feed(170 if late else 70, 245, 79 if late else 84)
+      self.assertFalse(self._send(hyundai_common.Buttons.RESUME))
+      self.assertFalse(self._send(hyundai_common.Buttons.SET))
+
+  def test_community_main_and_hda(self):
+    self.assertTrue(self._rx(self._button_msg(0, main_button=1)))
+    for main in (0, 1):
+      msg = self.packer.make_can_msg_safety("SCC11", self.SCC_BUS, {"MainMode_ACC": main, "AliveCounterACC": main+1})
+      self.assertTrue(self._rx(msg))
+      self.assertFalse(self.safety.get_controls_allowed())
+      for addr in (0x340, 0x485):
+        self.assertEqual(self.safety.safety_fwd_hook(2, addr), -1)
+      self.assertEqual(self.safety.safety_fwd_hook(0, 0x251), 2)
+
+  def test_moving_fault_does_not_change_stock_resume(self):
+    self._feed(1, 70)
+    self.assertTrue(self._send(hyundai_common.Buttons.SET))
+    self._feed(70, 170)
+    self.assertFalse(self._send(hyundai_common.Buttons.SET))
+    self._feed(170, 190, standstill=True, gap=2)
+    self.assertTrue(self._send(hyundai_common.Buttons.RESUME))
 
   def test_community_invalid_parameters(self):
     for param in (0, 5 << 11, self.SAFETY_PARAM | HyundaiSafetyFlags.LONG, self.SAFETY_PARAM | HyundaiSafetyFlags.CANFD_LKA_STEER_MSG):

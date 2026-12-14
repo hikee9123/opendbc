@@ -39,6 +39,12 @@ static void hyundai_community_rx(const CANPacket_t *msg) {
   hyundai_rx_hook(msg);
   const unsigned int bus = safety_setup.hyundai_camera_scc ? 2U : 0U;
   if (msg_matches(msg, 0x4F1U, 0U)) {
+    const uint8_t physical_button = msg->data[0] & 7U;
+    if ((physical_button == HYUNDAI_BTN_SET) || (physical_button == HYUNDAI_BTN_RESUME)) {
+      safety.community_tracking = false;
+      safety.community_fault = false;
+      safety.community_expected = 0U;
+    }
     safety.community_metric_idle = ((msg->data[0] & 0xFU) == 0U) && !GET_BIT(msg, 17U);
     if (((msg->data[0] & 7U) == HYUNDAI_BTN_CANCEL) && safety.cruise_engaged_prev) {
       safety.community_cancelled = true;
@@ -52,6 +58,9 @@ static void hyundai_community_rx(const CANPacket_t *msg) {
     safety.community_cruising = ((msg->data[1] >> 5) & 3U) == 1U;
     if (!safety.cruise_engaged_prev) {
       safety.community_cancelled = false;
+      safety.community_tracking = false;
+      safety.community_fault = false;
+      safety.community_expected = 0U;
     }
   }
   const bool active = safety.community_cruising && !safety.community_cancelled && safety.controls_allowed &&
@@ -59,7 +68,6 @@ static void hyundai_community_rx(const CANPacket_t *msg) {
   if (!active) {
     safety.community_stable = 0U;
     safety.community_ceiling = 0U;
-    safety.community_expected = 0U;
   }
   if (msg_matches(msg, 0x420U, bus)) {
     const uint8_t speed = msg->data[1];
@@ -67,15 +75,22 @@ static void hyundai_community_rx(const CANPacket_t *msg) {
     safety.community_stopped = (msg->data[0] & 0xFU) == 9U;
     const bool usable = active && ((msg->data[0] & 0xFU) == 1U) && (gap == (safety_setup.current_safety_param >> 11)) &&
                         (speed >= 30U) && (speed <= 145U) && safety.community_moving;
-    if (!usable || ((speed != safety.community_set_speed) && (speed != safety.community_expected))) {
+    const bool changed = speed != safety.community_set_speed;
+    const bool acknowledged = (safety.community_expected != 0U) && (speed == safety.community_expected);
+    const bool expired = (safety.community_expected != 0U) && (safety_get_ts_elapsed(safety_ts, safety.community_last_tx) >= 1500000U);
+    if (expired || (safety.community_tracking && changed && !acknowledged)) {
+      safety.community_fault = true;
+    }
+    if (safety.community_fault || acknowledged) {
+      safety.community_expected = 0U;
+    }
+    if (!usable || safety.community_fault || (changed && !acknowledged)) {
       safety.community_stable = 0U;
       safety.community_ceiling = 0U;
-      safety.community_expected = 0U;
-    } else if (speed == safety.community_expected) {
-      safety.community_expected = 0U;
     } else if (safety.community_stable < 50U) {
       safety.community_stable++;
       if (safety.community_stable == 50U) {
+        safety.community_tracking = true;
         safety.community_ceiling = speed;
       }
     }
@@ -115,7 +130,7 @@ static bool hyundai_community_tx(const CANPacket_t *msg) {
   const uint8_t speed = safety.community_set_speed;
   const bool restore = resume && (speed < safety.community_ceiling) && hyundai_tx_hook(msg);
   const bool reduce = (button == HYUNDAI_BTN_SET) && (speed > 30U);
-  valid = valid && safety.community_moving && (safety.community_stable == 50U) && (safety.community_expected == 0U) &&
+  valid = valid && !safety.community_fault && safety.community_moving && (safety.community_stable == 50U) && (safety.community_expected == 0U) &&
           (safety_get_ts_elapsed(safety_ts, safety.community_last_tx) >= 500000U) && (restore || reduce);
   if (valid) {
     safety.community_expected = resume ? (speed + 1U) : (speed - 1U);

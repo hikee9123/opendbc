@@ -332,6 +332,8 @@ typedef struct {
   uint8_t community_ceiling;
   uint8_t community_expected;
   uint8_t community_stable;
+  bool community_tracking;
+  bool community_fault;
   bool community_metric_idle;
   bool community_cruising;
   bool community_cancelled;

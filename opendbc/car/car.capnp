@@ -392,6 +392,7 @@ struct CarControl {
     override @4: Bool;
     communityTargetKph @5 :UInt16;  # zero inhibits moving stock SCC button requests
     communityPlanMonoTime @6 :UInt64;
+    communitySource @7 :CarOutput.Community.Source;
 
     deprecated :group {
       speedOverride @2: Float32;
@@ -459,6 +460,39 @@ struct CarOutput {
   # the CarController are reflected in actuatorsOutput
   # and matches what is sent to the car
   actuatorsOutput @0 :CarControl.Actuators;
+  community @1 :Community;
+
+  struct Community {
+    state @0 :State;
+    selectedGap @1 :UInt8;
+    actualGap @2 :UInt8;
+    driverKph @3 :UInt16;
+    actualKph @4 :UInt16;
+    targetKph @5 :UInt16;
+    pendingKph @6 :UInt16;
+    source @7 :Source;
+
+    enum State {
+      off @0;
+      unsupported @1;
+      waiting @2;
+      gap @3;
+      paused @4;
+      stale @5;
+      settling @6;
+      holding @7;
+      reducing @8;
+      restoring @9;
+      timeout @10;
+      unexpected @11;
+      imperial @12;
+    }
+    enum Source {
+      none @0;
+      lead @1;
+      curve @2;
+    }
+  }
 }
 
 # ****** car param ******
