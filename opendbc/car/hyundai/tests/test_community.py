@@ -3,7 +3,8 @@ from collections import defaultdict
 import pytest
 
 from opendbc.can.parser import CANParser
-from opendbc.car import structs
+from opendbc.car import create_button_events, structs
+from opendbc.car.hyundai.carstate import BUTTONS_DICT
 from opendbc.car.hyundai.community import configure_community
 from opendbc.car.hyundai.interface import CarInterface
 from opendbc.car.hyundai.values import CAR, Buttons, HyundaiFlags, HyundaiSafetyFlags
@@ -260,3 +261,165 @@ def test_old_can_inputs_inhibit_requests(vehicle):
     ci.CS.community_rx_time = now - 101_000_000
     assert ci.CC.community.update(cc, ci.CS, now) is None
   assert not ci.CC.community.expected
+
+
+def accelerator_step(ci, cc, tick, cluster, *, gas=False, button=Buttons.NONE, speed=80, mode=None, age=0):
+  cs = ci.CS
+  cs.out.gasPressed = gas
+  cs.community_acc_mode = mode if mode is not None else (2 if gas else 1)
+  cs.clu11["CF_Clu_Vanz"] = cluster
+  cs.out.vEgo = 25.
+  cs.out.cruiseState.speed = speed / 3.6
+  cs.out.buttonEvents = create_button_events(button, cs.cruise_buttons[-1], BUTTONS_DICT)
+  cs.cruise_buttons.append(button)
+  cc.cruiseControl.communityTargetKph = min(speed + 1, 145)
+  return step(ci, cc, tick, age)
+
+
+def accelerate(ci, cc, cluster=88, initial=80):
+  for i in range(150):
+    assert accelerator_step(ci, cc, i, cluster, gas=i >= 125, speed=initial) is None
+  assert accelerator_step(ci, cc, 150, cluster, speed=initial) is None
+
+
+def suggestion(ci):
+  status = structs.car.CarOutput().community
+  ci.CC.community.write_status(status, ci.CS)
+  return status.suggestedKph
+
+
+@pytest.mark.parametrize(("initial", "cluster", "candidate"), [
+  (80, 78, 0), (80, 84.5, 0), (80, 85, 85), (80, 88, 85), (80, 89.5, 85), (80, 90, 90),
+  (83, 88, 0), (83, 90, 90), (100, 107, 105), (30, 35, 35), (140, 145, 145), (140, 146, 0),
+  (80, float("nan"), 0), (80, float("inf"), 0),
+])
+def test_release_proposes_only_five_kph_steps(vehicle, initial, cluster, candidate):
+  ci, cc = vehicle
+  accelerate(ci, cc, cluster, initial)
+  assert suggestion(ci) == candidate
+  assert ci.CC.community.driver == initial
+  assert not cc.cruiseControl.resume
+
+
+@pytest.mark.parametrize(("cluster", "candidate"), [(90, 0), (104, 0), (107, 105)])
+def test_proposal_uses_pre_reduction_driver_speed(vehicle, cluster, candidate):
+  ci, cc = vehicle
+  speed = 100
+  for tick in range(1400):
+    ci.CS.out.cruiseState.speed = speed / 3.6
+    cc.cruiseControl.communityTargetKph = 80
+    if step(ci, cc, tick) == Buttons.SET_DECEL:
+      speed -= 1
+  assert speed == 80
+  assert accelerator_step(ci, cc, 1400, cluster, gas=True) is None
+  assert accelerator_step(ci, cc, 1401, cluster) is None
+  assert suggestion(ci) == candidate
+  assert ci.CC.community.driver == 100 and ci.CC.community.ceiling == 80
+
+
+@pytest.mark.parametrize("event", ["timeout", "brake", "cancel", "gap", "res", "main", "stale", "disabled",
+                                   "scc_off", "aeb", "fcw", "slow", "imperial", "standstill", "gas", "no_can"])
+def test_proposal_cancelled(vehicle, event):
+  ci, cc = vehicle
+  cs = ci.CS
+  accelerate(ci, cc)
+  assert suggestion(ci) == 85
+  cs.out.brakePressed = event == "brake"
+  cs.out.stockAeb = event == "aeb"
+  cs.out.stockFcw = event == "fcw"
+  cs.out.canValid = event != "no_can"
+  cs.out.standstill = event == "standstill"
+  cc.cruiseControl.cancel = event == "cancel"
+  cs.out.cruiseState.enabled = event != "scc_off"
+  cc.enabled = event != "disabled"
+  cs.is_metric = event != "imperial"
+  cs.community_gap = 2 if event == "gap" else 4
+  cs.main_buttons.append(int(event == "main"))
+  for i in range(151, 660 if event == "timeout" else 152):
+    assert accelerator_step(ci, cc, i, 84 if event == "slow" else 88, gas=event == "gas",
+                            button=Buttons.RES_ACCEL if event == "res" else Buttons.NONE, age=250_000_000 if event == "stale" else 0) is None
+  assert not suggestion(ci)
+  assert ci.CC.community.driver in (0, 80)
+
+
+@pytest.mark.parametrize(("reply", "expected", "commands"), [(88, 85, 3), (85, 85, 0), (83, 83, 0), (79, 79, 0)])
+def test_manual_set_requires_scc_feedback_and_never_raises_lower_reply(vehicle, reply, expected, commands):
+  ci, cc = vehicle
+  accelerate(ci, cc)
+  assert accelerator_step(ci, cc, 151, 88, button=Buttons.SET_DECEL) is None
+  assert ci.CC.community.driver == 80
+  assert ci.CC.community.state == "confirming"
+  sent = []
+  for tick in range(152, 560):
+    button = accelerator_step(ci, cc, tick, 88, speed=80 if tick < 175 else reply)
+    if button is not None:
+      sent.append(button)
+      reply -= 1
+  assert ci.CC.community.driver == ci.CC.community.observed == expected
+  assert not suggestion(ci)
+  assert sent == [Buttons.SET_DECEL] * commands
+
+
+def test_set_without_response_does_not_adopt_proposal(vehicle):
+  ci, cc = vehicle
+  accelerate(ci, cc)
+  for i in range(151, 440):
+    assert accelerator_step(ci, cc, i, 88, button=Buttons.SET_DECEL if i == 151 else Buttons.NONE) is None
+  assert not suggestion(ci)
+  assert ci.CC.community.driver == 80 and ci.CC.community.state == "timeout"
+
+
+def test_speed_jump_without_physical_set_is_not_confirmation(vehicle):
+  ci, cc = vehicle
+  accelerate(ci, cc)
+  assert accelerator_step(ci, cc, 151, 88, speed=85) is None
+  assert ci.CC.community.driver == 80 and ci.CC.community.state == "unexpected"
+  assert not suggestion(ci)
+
+
+@pytest.mark.parametrize(("delay", "expected"), [(15, 85), (60, 0)])
+def test_delayed_scc_override_end_uses_release_speed(vehicle, delay, expected):
+  ci, cc = vehicle
+  for i in range(150):
+    accelerator_step(ci, cc, i, 88, gas=i >= 120)
+  for i in range(150, 150 + delay):
+    assert accelerator_step(ci, cc, i, 88, mode=2, age=400_000_000) is None
+    assert not suggestion(ci)
+  assert accelerator_step(ci, cc, 150 + delay, 91) is None
+  assert suggestion(ci) == expected
+
+
+@pytest.mark.parametrize("action", ["long", "repeat", "during_gas"])
+def test_manual_adjustments_keep_stock_behavior(vehicle, action):
+  ci, cc = vehicle
+  accelerate(ci, cc)
+  for i in range(151, 250):
+    pressed = i == 151 or (action == "repeat" and i == 156) or (action == "long" and i < 215)
+    assert accelerator_step(ci, cc, i, 88, speed=88, gas=action == "during_gas" and i == 151,
+                            button=Buttons.SET_DECEL if pressed else Buttons.NONE) is None
+  assert ci.CC.community.driver == 88 and not suggestion(ci)
+
+
+def test_out_of_range_set_feedback_latches_error(vehicle):
+  ci, cc = vehicle
+  accelerate(ci, cc)
+  for i in range(151, 330):
+    assert accelerator_step(ci, cc, i, 88, speed=111, button=Buttons.SET_DECEL if i == 151 else Buttons.NONE) is None
+  assert ci.CC.community.state == "unexpected"
+  assert ci.CC.community.driver == 80
+
+
+def test_set_response_in_button_press_frame(vehicle):
+  ci, cc = vehicle
+  accelerate(ci, cc)
+  for i in range(151, 200):
+    assert accelerator_step(ci, cc, i, 88, speed=88, button=Buttons.SET_DECEL if i == 151 else Buttons.NONE) is None
+  assert ci.CC.community.driver == 85 and ci.CC.community.observed == 88
+
+
+def test_interrupted_control_loop_drops_proposal(vehicle):
+  ci, cc = vehicle
+  accelerate(ci, cc)
+  assert suggestion(ci) == 85
+  assert accelerator_step(ci, cc, 220, 88) is None
+  assert suggestion(ci) == 0

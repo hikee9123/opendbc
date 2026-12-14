@@ -471,6 +471,7 @@ struct CarOutput {
     targetKph @5 :UInt16;
     pendingKph @6 :UInt16;
     source @7 :Source;
+    suggestedKph @8 :UInt16;  # display only, never a button request
 
     enum State {
       off @0;
@@ -486,6 +487,7 @@ struct CarOutput {
       timeout @10;
       unexpected @11;
       imperial @12;
+      confirming @13;
     }
     enum Source {
       none @0;
