@@ -327,6 +327,11 @@ typedef struct {
   bool honda_fwd_brake;
 
   uint8_t hyundai_last_button_interaction;  // button messages since the user pressed an enable button
+  uint32_t community_main_press_ts;
+  bool community_main_off;
+  bool community_main_released;
+  bool community_main_pending;
+  bool community_main_active;
   uint32_t community_last_tx;
   uint8_t community_set_speed;
   uint8_t community_ceiling;

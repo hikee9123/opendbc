@@ -162,6 +162,70 @@ class TestHyundaiCommunity(TestHyundaiSafety):
         self.assertEqual(self.safety.safety_fwd_hook(2, addr), -1)
       self.assertEqual(self.safety.safety_fwd_hook(0, 0x251), 2)
 
+  def test_main_steering(self):
+    for event in ("off", "cancel", "brake", "pcm", "timeout", "button_missing", "held", "stale", "wrong_bus", "startup", "no_gap",
+                  "expired", "brake_at_press", "counter_wrap"):
+      with self.subTest(event=event):
+        self.setUp()
+        param = self.SAFETY_PARAM | 0x4000
+        if event == "no_gap":
+          param &= ~(7 << 11)
+        self.safety.set_safety_hooks(self.SAFETY_MODEL, param)
+        self.safety.init_tests()
+        for i in range(1, 12):
+          self.safety.set_timer(i * 20000)
+          pressed = (i == 8 and event != "button_missing") or event == "held"
+          main = (i >= 9 and event != "expired") or event == "startup"
+          bus = 2 - self.SCC_BUS if event == "wrong_bus" and main else self.SCC_BUS
+          for msg in (self._user_gas_msg(0), self._torque_driver_msg(0), self._button_msg(0, main_button=pressed),
+                      self._speed_msg(2560), self._user_brake_msg(event == "brake_at_press" and i == 8), self._pcm_status_msg(False)):
+            if event != "stale" or i == 1 or msg[0].addr != 0x421:
+              self.assertTrue(self._rx(msg))
+          self.assertTrue(self._rx(self.packer.make_can_msg_safety("SCC11", bus, {"MainMode_ACC": main, "AliveCounterACC": i})))
+          if i < 9:
+            self.assertFalse(self.safety.get_controls_allowed())
+        if event == "expired":
+          for i in range(12, 18):
+            self.safety.set_timer(i * 20000)
+            for msg in (self._user_gas_msg(0), self._torque_driver_msg(0), self._button_msg(0), self._speed_msg(2560),
+                        self._user_brake_msg(False), self._pcm_status_msg(False)):
+              self.assertTrue(self._rx(msg))
+            self.assertTrue(self._rx(self.packer.make_can_msg_safety("SCC11", self.SCC_BUS, {"MainMode_ACC": i == 17, "AliveCounterACC": i % 16})))
+        if event in ("button_missing", "held", "stale", "wrong_bus", "startup", "expired", "brake_at_press"):
+          self.assertFalse(self.safety.get_controls_allowed())
+          self.assertFalse(self._tx(self._torque_cmd_msg(1)))
+          continue
+        self.assertTrue(self.safety.get_controls_allowed())
+        self.assertTrue(self._tx(self._torque_cmd_msg(1)))
+        for button in (1, 2, 4):
+          self.assertFalse(self._send(button))
+        if event == "off":
+          self.assertTrue(self._rx(self.packer.make_can_msg_safety("SCC11", self.SCC_BUS, {"AliveCounterACC": 12})))
+        elif event == "cancel":
+          self.assertTrue(self._rx(self._button_msg(4)))
+        elif event == "brake":
+          self.assertTrue(self._rx(self._user_brake_msg(True)))
+          self.assertTrue(self._rx(self._user_brake_msg(False)))
+        elif event == "pcm":
+          self.assertTrue(self._rx(self._button_msg(2)))
+          self.assertTrue(self._rx(self._pcm_status_msg(True)))
+          self.assertTrue(self.safety.get_controls_allowed())
+        elif event == "timeout":
+          self.safety.set_timer(500000)
+          self.assertFalse(self._tx(self._torque_cmd_msg(2)))
+        elif event == "counter_wrap":
+          # SCC12 may roll from 14 to 0. A single discontinuity is valid under the stock RX checks.
+          for counter in (11, 12, 13, 14, 0, 1):
+            self.assertTrue(self._rx(self.packer.make_can_msg_safety("SCC12", self.SCC_BUS, {"CR_VSM_Alive": counter})))
+            self.assertTrue(self.safety.get_controls_allowed())
+          continue
+        else:
+          continue
+        self.assertTrue(self._rx(self._pcm_status_msg(False)))
+        self.assertTrue(self._rx(self.packer.make_can_msg_safety("SCC11", self.SCC_BUS, {"MainMode_ACC": 1, "AliveCounterACC": 13})))
+        self.assertFalse(self.safety.get_controls_allowed())
+        self.assertFalse(self._tx(self._torque_cmd_msg(1)))
+
   def test_moving_fault_does_not_change_stock_resume(self):
     self._feed(1, 70)
     self.assertTrue(self._send(hyundai_common.Buttons.SET))

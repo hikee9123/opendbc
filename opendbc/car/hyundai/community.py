@@ -14,9 +14,16 @@ SET_HOLD_NS = 500_000_000
 OVERRIDE_GRACE_NS = 500_000_000
 
 
-def configure_community(CP, gap):
+def main_steering_enabled(CP):
+  return (CP.brand == "hyundai" and CP.pcmCruise and not CP.openpilotLongitudinalControl and
+          len(CP.safetyConfigs) == 1 and CP.safetyConfigs[0].safetyModel == SafetyModel.hyundaiCommunity and
+          bool(CP.safetyConfigs[0].safetyParam & HyundaiSafetyFlags.COMMUNITY_MAIN_STEERING))
+
+
+def configure_community(CP, gap, *, main_steering=False):
   """Called after fingerprinting, before CarParams is published to pandad."""
-  if (type(gap) is not int or not 1 <= gap <= 4 or CP.brand != "hyundai" or CP.passive or CP.dashcamOnly or
+  if (type(main_steering) is not bool or type(gap) is not int or not (0 if main_steering else 1) <= gap <= 4 or
+      CP.brand != "hyundai" or CP.passive or CP.dashcamOnly or
       CP.openpilotLongitudinalControl or not CP.pcmCruise or len(CP.safetyConfigs) != 1 or
       CP.flags & (HyundaiFlags.CANFD | HyundaiFlags.FCEV) or DBC.get(CP.carFingerprint, {}).get(Bus.pt) != "hyundai_can_generated"):
     return False
@@ -27,7 +34,11 @@ def configure_community(CP, gap):
   param = cfg.safetyParam
   if param & ~0x24B or (param & 3) == 3 or (legacy and param & HyundaiSafetyFlags.CAMERA_SCC):
     return False
-  cfg.safetyParam = param | (gap << GAP_SHIFT) | (int(HyundaiSafetyFlags.COMMUNITY_LEGACY) if legacy else 0)
+  if legacy:
+    param |= int(HyundaiSafetyFlags.COMMUNITY_LEGACY)
+  if main_steering:
+    param |= int(HyundaiSafetyFlags.COMMUNITY_MAIN_STEERING)
+  cfg.safetyParam = param | (gap << GAP_SHIFT)
   cfg.safetyModel = SafetyModel.hyundaiCommunity
   return True
 
@@ -158,7 +169,7 @@ class CommunityButtons:
     car, request = CS.out, CC.cruiseControl
     cruise = car.cruiseState
     target = request.communityTargetKph
-    gap = CS.CP.safetyConfigs[0].safetyParam >> GAP_SHIFT
+    gap = (CS.CP.safetyConfigs[0].safetyParam >> GAP_SHIFT) & 7
     # Only a physical speed switch or a new SCC session clears a latched fault.
     if not cruise.enabled:
       self.reset()

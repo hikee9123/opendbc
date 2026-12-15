@@ -67,6 +67,7 @@ class HyundaiSafetyFlags(IntFlag):
   FCEV_GAS = 256
   ALT_LIMITS_2 = 512
   COMMUNITY_LEGACY = 1024
+  COMMUNITY_MAIN_STEERING = 1 << 14  # bits 11..13 hold the optional SCC gap
 
 
 # Hyundai/Kia/Genesis SCC (Smart Cruise Control) and steering architecture:

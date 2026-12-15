@@ -145,7 +145,7 @@ class CarController(CarControllerBase):
                                               left_lane_warning, right_lane_warning))
 
     # Button messages
-    if not self.CP.openpilotLongitudinalControl:
+    if not self.CP.openpilotLongitudinalControl and CS.out.cruiseState.enabled:
       if self.cancel_counter > CANCEL_BUTTON_DELAY_FRAMES:
         can_sends.append(hyundaican.create_clu11(self.packer, self.frame, CS.clu11, Buttons.CANCEL, self.CP))
       elif CC.cruiseControl.resume:
