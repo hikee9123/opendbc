@@ -332,6 +332,11 @@ typedef struct {
   bool community_main_released;
   bool community_main_pending;
   bool community_main_active;
+  bool community_main_session;
+  bool community_gap_idle;
+  bool community_gap_held;
+  uint32_t community_gap_start;
+  uint32_t community_gap_last;
   uint32_t community_last_tx;
   uint8_t community_set_speed;
   uint8_t community_ceiling;

@@ -7,6 +7,8 @@
 // Classic CAN, stock longitudinal only. Preserve the platform's steering, relay,
 // pedal and SCC12 checks. SCC11 provides independent MAIN and set-speed feedback.
 #define COMMUNITY_MAIN_STEERING 0x4000U
+#define COMMUNITY_GAP_RESUME 0x8000U
+#define COMMUNITY_GAP_BUTTON 3U
 #define COMMUNITY_GAP(param) (((param) >> 11) & 7U)
 #define COMMUNITY_SCC(bus) HYUNDAI_SCC12_ADDR_CHECK(bus) \
   {.msg = {{0x420, (bus), 8, 50U, .ignore_checksum = true, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},
@@ -18,7 +20,8 @@ static safety_config hyundai_community_init(uint16_t param) {
   const bool is_legacy = GET_FLAG(param, 1024U);
   const bool is_camera = GET_FLAG(param, 8U);
   const unsigned int gap = COMMUNITY_GAP(param);
-  if (((gap == 0U) && !GET_FLAG(param, COMMUNITY_MAIN_STEERING)) || (gap > 4U) || ((param & 0x81B4U) != 0U) ||
+  if (((gap == 0U) && !GET_FLAG(param, COMMUNITY_MAIN_STEERING)) || (gap > 4U) || ((param & 0x1B4U) != 0U) ||
+      (GET_FLAG(param, COMMUNITY_GAP_RESUME) && !GET_FLAG(param, COMMUNITY_MAIN_STEERING)) ||
       ((param & 3U) == 3U) || (is_legacy && is_camera)) {
     return nooutput_init(param);
   }
@@ -47,6 +50,39 @@ static bool hyundai_community_inputs_valid(bool strict_counters) {
             (safety_get_ts_elapsed(safety_ts, r->last_timestamp) <= 100000U);
   }
   return valid;
+}
+
+// A fresh idle -> GAP -> idle gesture can only resume a previously started MAIN session.
+// Never count an interrupted press, or treat GAP as an ACC engagement button.
+static void hyundai_community_gap_rx(const CANPacket_t *msg) {
+  const bool buttons = msg_matches(msg, 0x4F1U, 0U);
+  const uint32_t elapsed = safety_get_ts_elapsed(safety_ts, safety.community_gap_start);
+  const bool recent = safety_get_ts_elapsed(safety_ts, safety.community_gap_last) <= 60000U;
+  const bool eligible = safety.community_main_session && !safety.controls_allowed && !safety.community_main_active &&
+                        !safety.cruise_engaged_prev && !safety.brake_pressed && !safety.gas_pressed && safety.vehicle_moving &&
+                        !safety.relay_malfunction && hyundai_community_inputs_valid(false);
+  if (!eligible || !recent || (safety.community_gap_held && (elapsed >= 3000000U))) {
+    safety.community_gap_idle = false;
+    safety.community_gap_held = false;
+  }
+  if (buttons) {
+    safety.community_gap_last = safety_ts;
+    const uint8_t switch_state = msg->data[0] & 0xFU;  // includes MAIN
+    const bool idle = switch_state == 0U;
+    const bool gap = switch_state == COMMUNITY_GAP_BUTTON;
+    // CLU11 is the third common RX check. Reject a missing or repeated switch counter.
+    const bool valid = eligible && (safety.rx_status[2].wrong_counters == 0);
+    if (valid && idle && safety.community_gap_held && (elapsed >= 1000000U) && hyundai_community_inputs_valid(true)) {
+      enter_controls();
+      safety.community_main_active = true;
+    }
+    if (valid && gap && safety.community_gap_idle) {
+      safety.community_gap_start = safety_ts;
+      safety.community_gap_held = true;
+    }
+    safety.community_gap_held = safety.community_gap_held && valid && gap;
+    safety.community_gap_idle = valid && idle && !safety.controls_allowed;
+  }
 }
 
 static void hyundai_community_main_rx(const CANPacket_t *msg, unsigned int bus) {
@@ -84,11 +120,18 @@ static void hyundai_community_main_rx(const CANPacket_t *msg, unsigned int bus) 
     if (main_on && safety.community_main_off && safety.community_main_pending && valid) {
       enter_controls();
       safety.community_main_active = true;
+      safety.community_main_session = true;
+    }
+    if (!main_on) {
+      safety.community_main_session = false;
     }
     if (main_on) {
       safety.community_main_pending = false;
     }
     safety.community_main_off = !main_on;
+  }
+  if (GET_FLAG(safety_setup.current_safety_param, COMMUNITY_GAP_RESUME)) {
+    hyundai_community_gap_rx(msg);
   }
 }
 

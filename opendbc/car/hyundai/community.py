@@ -20,9 +20,10 @@ def main_steering_enabled(CP):
           bool(CP.safetyConfigs[0].safetyParam & HyundaiSafetyFlags.COMMUNITY_MAIN_STEERING))
 
 
-def configure_community(CP, gap, *, main_steering=False):
+def configure_community(CP, gap, *, main_steering=False, gap_resume=False):
   """Called after fingerprinting, before CarParams is published to pandad."""
-  if (type(main_steering) is not bool or type(gap) is not int or not (0 if main_steering else 1) <= gap <= 4 or
+  if (type(main_steering) is not bool or type(gap_resume) is not bool or (gap_resume and not main_steering) or
+      type(gap) is not int or not (0 if main_steering else 1) <= gap <= 4 or
       CP.brand != "hyundai" or CP.passive or CP.dashcamOnly or
       CP.openpilotLongitudinalControl or not CP.pcmCruise or len(CP.safetyConfigs) != 1 or
       CP.flags & (HyundaiFlags.CANFD | HyundaiFlags.FCEV) or DBC.get(CP.carFingerprint, {}).get(Bus.pt) != "hyundai_can_generated"):
@@ -38,6 +39,8 @@ def configure_community(CP, gap, *, main_steering=False):
     param |= int(HyundaiSafetyFlags.COMMUNITY_LEGACY)
   if main_steering:
     param |= int(HyundaiSafetyFlags.COMMUNITY_MAIN_STEERING)
+  if gap_resume:
+    param |= int(HyundaiSafetyFlags.COMMUNITY_GAP_RESUME)
   cfg.safetyParam = param | (gap << GAP_SHIFT)
   cfg.safetyModel = SafetyModel.hyundaiCommunity
   return True

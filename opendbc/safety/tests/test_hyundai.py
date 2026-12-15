@@ -226,6 +226,41 @@ class TestHyundaiCommunity(TestHyundaiSafety):
         self.assertFalse(self.safety.get_controls_allowed())
         self.assertFalse(self._tx(self._torque_cmd_msg(1)))
 
+  def test_gap_steering_resume(self):
+    for case in ("resume", "short", "stuck", "disabled", "startup", "brake", "cancel", "gas", "stale", "stop", "main_off",
+                 "scc", "wrong_bus", "held", "dropped_button", "repeated"):
+      with self.subTest(case=case):
+        self.setUp()
+        self.safety.set_safety_hooks(self.SAFETY_MODEL, self.SAFETY_PARAM | (0x4000 if case == "disabled" else 0xC000))
+        self.safety.init_tests()
+        release = 20 + {"short": 49, "stuck": 150, "resume": 50}.get(case, 60)
+        last_release = release + 65 if case == "repeated" else release
+        for i in range(1, last_release + 3):
+          self.safety.set_timer(i * 20000)
+          main = (case == "startup" or i >= 9) and not (case == "main_off" and i == 35)
+          gap = (20 <= i < release) or (case == "held" and 11 <= i < 20) or (release + 5 <= i < last_release)
+          cancel = (i == 13 and case != "held") or (case == "cancel" and i == 35) or i in (release + 1, last_release + 1)
+          brake = (case == "held" and i == 13) or (case == "brake" and i == 35)
+          switch = 4 if cancel else 3 if gap else 0
+          bus = 2 if case == "wrong_bus" and gap else 0
+          for msg in (self._user_gas_msg(int(case == "gas" and i == 35)), self._torque_driver_msg(0),
+                      self._speed_msg(0 if case == "stop" and i == 35 else 2560), self._user_brake_msg(brake),
+                      self._pcm_status_msg(case == "scc" and i == 40),
+                      self.packer.make_can_msg_safety("SCC11", self.SCC_BUS, {"MainMode_ACC": main, "AliveCounterACC": i % 16}),
+                      self._button_msg(switch, main_button=int(i == 8), bus=bus)):
+            if case == "stale" and 30 <= i <= 38 and msg[0].addr == 0x420:
+              continue
+            if case == "dropped_button" and i == 35 and msg[0].addr == 0x4F1:
+              continue
+            self._rx(msg)
+          if i >= 15:
+            expected = i in (release, last_release) and case in ("resume", "repeated")
+            self.assertEqual(self.safety.get_controls_allowed(), expected, (case, i))
+            if i in (release, last_release):
+              self.assertEqual(self._tx(self._torque_cmd_msg(1)), expected)
+              for b in (1, 2, 3, 4):
+                self.assertFalse(self._send(b))
+
   def test_moving_fault_does_not_change_stock_resume(self):
     self._feed(1, 70)
     self.assertTrue(self._send(hyundai_common.Buttons.SET))
@@ -235,7 +270,8 @@ class TestHyundaiCommunity(TestHyundaiSafety):
     self.assertTrue(self._send(hyundai_common.Buttons.RESUME))
 
   def test_community_invalid_parameters(self):
-    for param in (0, 5 << 11, self.SAFETY_PARAM | HyundaiSafetyFlags.LONG, self.SAFETY_PARAM | HyundaiSafetyFlags.CANFD_LKA_STEER_MSG):
+    for param in (0, 5 << 11, self.SAFETY_PARAM | 0x8000, self.SAFETY_PARAM | HyundaiSafetyFlags.LONG,
+                  self.SAFETY_PARAM | HyundaiSafetyFlags.CANFD_LKA_STEER_MSG):
       self.safety.set_safety_hooks(self.SAFETY_MODEL, param)
       self.assertEqual(self.safety.get_rx_checks_len(), 0)
       self.assertFalse(self._send(hyundai_common.Buttons.SET))
